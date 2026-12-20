@@ -248,7 +248,7 @@ The runtime image `dhi.io/dotnet:10-alpine3.22` is a hardened, shell-stripped Al
 - **`RUN` instructions are forbidden in the runtime stage** — there is no shell to execute them. Any `RUN` will fail at build time with `exec: "/bin/sh": stat /bin/sh: no such file or directory`.
 - **Shell-form `ENTRYPOINT`** (`ENTRYPOINT dotnet foo.dll`) is forbidden — it invokes `/bin/sh -c`. Always use **exec form**: `ENTRYPOINT ["dotnet", "foo.dll"]`.
 - **Shell scripts (`*.sh`) cannot run** in the runtime stage — there is no shell to interpret them.
-- `apk`, `adduser`, `addgroup`, `chmod`, `chown`, `mkdir` etc. **must all go in the build stage** (`FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build`), which has a full Alpine shell.
+- `groupadd`, `useradd`, `chmod`, `chown`, `mkdir` etc. **must all go in the build stage** (`FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build`), which is Debian-based and has a full shell. Note: **not** `addgroup`/`adduser` — those are Alpine commands; the SDK image uses Debian's `groupadd`/`useradd`.
 
 ### How the user/group and /data directory are set up
 
@@ -257,8 +257,8 @@ All setup that requires a shell is done in the SDK build stage:
 ```dockerfile
 FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 ...
-RUN addgroup --gid 10001 appgroup \
-    && adduser --uid 10001 --system --no-create-home --ingroup appgroup appuser \
+RUN groupadd --gid 10001 appgroup \
+    && useradd --uid 10001 --system --no-create-home --gid appgroup appuser \
     && mkdir /datadir
 
 FROM dhi.io/dotnet:10-alpine3.22
