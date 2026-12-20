@@ -256,7 +256,7 @@ public class EmailForwarderService : BackgroundService
                 var score = jsonDoc.RootElement.GetProperty("score").GetString();
                 _logger.LogInformation($"-- Spam score: {score}");
 
-                return decimal.Parse(score, System.Globalization.CultureInfo.InvariantCulture);
+                return decimal.Parse(score ?? throw new FormatException("Spam check response has no score"), System.Globalization.CultureInfo.InvariantCulture);
             }
             catch (Exception ex)
             {
