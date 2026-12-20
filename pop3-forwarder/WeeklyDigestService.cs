@@ -52,6 +52,13 @@ public class WeeklyDigestService : BackgroundService
     {
         try
         {
+            var digestTo = _configuration["SmtpSettings:DigestTo"];
+            if (string.IsNullOrWhiteSpace(digestTo))
+            {
+                _logger.LogDebug("Weekly digest: SmtpSettings:DigestTo not set, skipping");
+                return;
+            }
+
             var since = DateTime.UtcNow.AddDays(-7);
             var records = await _repo.GetSinceAsync(since);
 
@@ -64,7 +71,7 @@ public class WeeklyDigestService : BackgroundService
             }
 
             var body = BuildHtml(records);
-            await SendAsync($"Weekly spam digest ({records.Count} emails)", body);
+            await SendAsync($"Weekly spam digest ({records.Count} emails)", body, digestTo);
         }
         catch (Exception ex)
         {
@@ -110,7 +117,7 @@ public class WeeklyDigestService : BackgroundService
         return sb.ToString();
     }
 
-    private async Task SendAsync(string subject, string htmlBody)
+    private async Task SendAsync(string subject, string htmlBody, string digestTo)
     {
         string smtpHost = _configuration["SmtpSettings:Host"]!;
         int smtpPort = int.Parse(_configuration["SmtpSettings:Port"]!);
@@ -118,11 +125,10 @@ public class WeeklyDigestService : BackgroundService
         bool checkCertRev = bool.Parse(_configuration["SmtpSettings:CheckCertificateRevocation"]!);
         string smtpUsername = _configuration["SmtpSettings:Username"]!;
         string smtpPassword = _configuration["SmtpSettings:Password"]!;
-        string forwardTo = _configuration["SmtpSettings:ForwardTo"]!;
 
         var message = new MimeMessage();
         message.From.Add(new MailboxAddress("pop3-forwarder", smtpUsername));
-        message.To.Add(MailboxAddress.Parse(forwardTo));
+        message.To.Add(MailboxAddress.Parse(digestTo));
         message.Subject = subject;
         message.Body = new TextPart("html") { Text = htmlBody };
 
@@ -133,6 +139,6 @@ public class WeeklyDigestService : BackgroundService
         await client.SendAsync(message);
         await client.DisconnectAsync(true);
 
-        _logger.LogInformation("Weekly digest sent to {ForwardTo}", forwardTo);
+        _logger.LogInformation("Weekly digest sent to {DigestTo}", digestTo);
     }
 }

@@ -111,6 +111,7 @@ SmtpSettings__Host                       = smtp.gmail.com
 SmtpSettings__Port                       = 465
 SmtpSettings__UseSsl                     = true
 SmtpSettings__CheckCertificateRevocation = false
+SmtpSettings__DigestTo                   =        (empty = digest disabled)
 
 Logging__LogLevel__Default               = Information
 Logging__LogLevel__Microsoft             = Warning
@@ -214,7 +215,7 @@ Both scheduled services use **Cronos** to calculate the exact next occurrence of
 | `WeeklyDigestService` | `0 10 * * 0` | Every Sunday 10:00 **local time** — queries last 7 days of spam, sends HTML email |
 | `MonthlyCleanupService` | `0 3 1 * *` | 1st of every month 03:00 **local time** — deletes records older than 30 days |
 
-The digest email is only sent if there is at least one spam record in the past 7 days.
+The digest email is only sent if `SmtpSettings:DigestTo` is set **and** there is at least one spam record in the past 7 days. Leave `DigestTo` empty (the default) to disable the digest entirely — the service still runs but exits its fire immediately.
 
 ---
 
