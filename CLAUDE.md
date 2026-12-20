@@ -197,8 +197,9 @@ Registries used: Docker Hub (`henkmeulekamp/pop3-forwarding`) and a secondary `d
 ## Spam Filtering
 
 The service calls `https://spamcheck.postmarkapp.com/filter` with the raw email body. If the returned score is **>= 4.0**, the message is treated as spam:
-- If `Pop3Settings__DeleteSpam = true` → message is deleted from POP3 without forwarding
-- If `Pop3Settings__DeleteSpam = false` (default) → spam messages are skipped but **not** deleted
+- **Always:** stored in the SQLite database (body gzip-compressed)
+- If `Pop3Settings__DeleteSpam = true` → also deleted from POP3
+- If `Pop3Settings__DeleteSpam = false` (default) → left on POP3, only stored in DB
 
 Any HTTP error from the spam API causes a fallback to score `0.0` (not spam), so the forwarder never blocks legitimate email due to an external service outage.
 
@@ -249,8 +250,9 @@ Index on `ReceivedAt` for efficient range queries. Bodies are stored compressed 
 
 ### Add a new configuration option
 
-1. Add the field to both `appsettings.json` and wherever you read `IConfiguration` in `EmailForwarderService.cs`
-2. Document the new env-var in `readme.md` and this file
+1. Add the field to `appsettings.json`
+2. Read it from `IConfiguration` in the relevant service (`EmailForwarderService.cs` for POP3/SMTP settings, `SpamRepository.cs` for data settings)
+3. Document the new env-var in `readme.md` and this file
 
 ### Change the polling interval
 
