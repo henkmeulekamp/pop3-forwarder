@@ -24,12 +24,13 @@ pop3-forwarder/              # Root
 │   │   ├── build.yml        # x86_64 CI/CD (push to main → Docker Hub)
 │   │   └── build-arm64.yml  # ARM64 build (manual dispatch)
 │   └── dependabot.yml       # Weekly dep bumps for NuGet, Actions, Docker
+├── README.md                # Setup guide and configuration reference
 ├── Dockerfile               # Multi-stage: sdk:10.0 → dhi.io/dotnet:10-alpine3.22
 ├── docker-compose.yml       # Local dev / deployment
 ├── pop3-forwarder.slnx      # Solution file
 ├── .gitignore
 ├── .vscode/settings.json    # dotnet.defaultSolution
-└── readme.md
+└── CLAUDE.md                # This file — AI-assistant codebase guide
 ```
 
 ---
@@ -235,6 +236,42 @@ CREATE TABLE SpamEmails (
 ```
 
 Index on `ReceivedAt` for efficient range queries. Bodies are stored compressed and not indexed — retrieval-only, not searchable.
+
+---
+
+## Dockerfile Constraints — dhi.io has NO shell
+
+**This is the most important thing to know when editing the Dockerfile.**
+
+The runtime image `dhi.io/dotnet:10-alpine3.22` is a hardened, shell-stripped Alpine image. **`/bin/sh` does not exist** in the runtime stage. This means:
+
+- **`RUN` instructions are forbidden in the runtime stage** — there is no shell to execute them. Any `RUN` will fail at build time with `exec: "/bin/sh": stat /bin/sh: no such file or directory`.
+- **Shell-form `ENTRYPOINT`** (`ENTRYPOINT dotnet foo.dll`) is forbidden — it invokes `/bin/sh -c`. Always use **exec form**: `ENTRYPOINT ["dotnet", "foo.dll"]`.
+- **Shell scripts (`*.sh`) cannot run** in the runtime stage — there is no shell to interpret them.
+- `apk`, `adduser`, `addgroup`, `chmod`, `chown`, `mkdir` etc. **must all go in the build stage** (`FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build`), which has a full Alpine shell.
+
+### How the user/group and /data directory are set up
+
+All setup that requires a shell is done in the SDK build stage:
+
+```dockerfile
+FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
+...
+RUN addgroup --gid 10001 appgroup \
+    && adduser --uid 10001 --system --no-create-home --ingroup appgroup appuser \
+    && mkdir /datadir
+
+FROM dhi.io/dotnet:10-alpine3.22
+# Copy user/group definitions so USER can reference by name
+COPY --from=build /etc/passwd /etc/passwd
+COPY --from=build /etc/group /etc/group
+...
+COPY --from=build --chown=10001:10001 /datadir /data
+USER 10001
+ENTRYPOINT ["dotnet", "pop3-forwarder.dll"]
+```
+
+Do **not** add `RUN`, shell-form `ENTRYPOINT`, or shell scripts to the runtime stage.
 
 ---
 
