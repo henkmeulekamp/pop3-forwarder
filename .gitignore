@@ -5,6 +5,9 @@
 
 compose-test.yaml
 
+# SQLite spam database (runtime data, mapped as Docker volume)
+data/
+
 # User-specific files
 *.rsuser
 *.suo

@@ -11,10 +11,14 @@
 ```
 pop3-forwarder/              # Root
 ├── pop3-forwarder/          # Main .NET project
-│   ├── Program.cs           # Host setup, DI registration
-│   ├── EmailForwarderService.cs  # All business logic (~212 lines)
-│   ├── appsettings.json     # Config template / defaults
+│   ├── Program.cs                # Host setup, DI registration, DB init
+│   ├── EmailForwarderService.cs  # POP3 poll + forward loop
+│   ├── SpamRepository.cs         # SQLite CRUD for spam records
+│   ├── WeeklyDigestService.cs    # Sends Sunday 10am spam digest email
+│   ├── MonthlyCleanupService.cs  # Deletes records >30d on 1st of month
+│   ├── appsettings.json          # Config template / defaults
 │   └── pop3-forwarder.csproj
+├── data/                    # Runtime volume mount — SQLite DB lives here (gitignored)
 ├── .github/
 │   ├── workflows/
 │   │   ├── build.yml        # x86_64 CI/CD (push to main → Docker Hub)
@@ -36,11 +40,13 @@ pop3-forwarder/              # Root
 |---|---|
 | Language | C# 10+ (implicit usings, nullable enabled) |
 | Runtime | .NET 10.0 |
-| Email protocols | MailKit 4.14.1 (POP3 + SMTP) |
-| DI / Hosting | Microsoft.Extensions.Hosting 10.0.2 |
+| Email protocols | MailKit 4.18.2 (POP3 + SMTP) |
+| DI / Hosting | Microsoft.Extensions.Hosting 10.0.15 |
 | Configuration | Microsoft.Extensions.Configuration (JSON + env vars) |
 | Logging | Microsoft.Extensions.Logging (console, simple formatter) |
 | Spam check | Postmark HTTP API (spamcheck.postmarkapp.com) |
+| Spam storage | SQLite via Microsoft.Data.Sqlite 9.0.6 |
+| Scheduling | Cronos 0.9.0 (cron expression → precise `Task.Delay`) |
 | Container base | dhi.io/dotnet:10-alpine3.22 (hardened, low CVE score) |
 
 ---
@@ -52,11 +58,17 @@ The application follows the standard .NET hosted-service pattern:
 ```
 Program.cs
   └─ IHostBuilder
-       └─ EmailForwarderService (BackgroundService)
-            ├─ ExecuteAsync()      – 60-second polling loop
-            ├─ ForwardEmailsAsync() – POP3 connect → fetch → spam check → forward → delete
-            ├─ CheckSpamScoreAsync() – HTTP POST to Postmark spam API
-            └─ SendEmailViaSmtpAsync() – SMTP connect → build → send
+       ├─ SpamRepository (singleton) — initialized before services start
+       ├─ EmailForwarderService (BackgroundService)
+       │    ├─ ExecuteAsync()         – 60-second polling loop
+       │    ├─ ForwardEmailsAsync()   – POP3 connect → fetch → spam check → forward → delete
+       │    ├─ StoreSpamAsync()       – saves spam record + gzipped body to SQLite
+       │    ├─ CheckSpamScoreAsync()  – HTTP POST to Postmark spam API
+       │    └─ SendEmailViaSmtpAsync() – SMTP connect → build → send
+       ├─ WeeklyDigestService (BackgroundService)
+       │    └─ Cronos schedule: Sunday 10:00 local → queries DB → sends HTML email
+       └─ MonthlyCleanupService (BackgroundService)
+            └─ Cronos schedule: 1st of month 03:00 local → deletes records >30 days old
 ```
 
 **Key design decisions:**
@@ -64,6 +76,8 @@ Program.cs
 - Spam-check failures are **silently ignored** (score defaults to 0) so email never stalls.
 - Malformed `From:` addresses are caught and logged; forwarding continues with a fallback sender.
 - All I/O is `async/await`; no blocking calls.
+- Scheduled services use **Cronos**: calculate the exact next occurrence, `Task.Delay` until then — no polling loop.
+- Spam bodies are stored **gzip-compressed** as BLOBs; not searchable, just archived efficiently.
 
 ---
 
@@ -100,7 +114,11 @@ SmtpSettings__CheckCertificateRevocation = false
 
 Logging__LogLevel__Default               = Information
 Logging__LogLevel__Microsoft             = Warning
+
+DataSettings__Path                       = /data
 ```
+
+Mount `/data` as a Docker volume to persist the SQLite database across container restarts.
 
 ---
 
@@ -166,10 +184,13 @@ Registries used: Docker Hub (`henkmeulekamp/pop3-forwarding`) and a secondary `d
 
 ## Key Files to Understand First
 
-1. `pop3-forwarder/EmailForwarderService.cs` — the entire application logic lives here
-2. `pop3-forwarder/appsettings.json` — shows every configurable option and its default
-3. `Dockerfile` — understand the two-stage build and hardened runtime image
-4. `.github/workflows/build.yml` — the main CI/CD pipeline
+1. `pop3-forwarder/EmailForwarderService.cs` — POP3 polling and forwarding logic
+2. `pop3-forwarder/SpamRepository.cs` — SQLite schema and all DB access
+3. `pop3-forwarder/WeeklyDigestService.cs` — digest scheduling and HTML email generation
+4. `pop3-forwarder/MonthlyCleanupService.cs` — scheduled purge of old spam records
+5. `pop3-forwarder/appsettings.json` — shows every configurable option and its default
+6. `Dockerfile` — understand the two-stage build and hardened runtime image
+7. `.github/workflows/build.yml` — the main CI/CD pipeline
 
 ---
 
@@ -180,6 +201,38 @@ The service calls `https://spamcheck.postmarkapp.com/filter` with the raw email 
 - If `Pop3Settings__DeleteSpam = false` (default) → spam messages are skipped but **not** deleted
 
 Any HTTP error from the spam API causes a fallback to score `0.0` (not spam), so the forwarder never blocks legitimate email due to an external service outage.
+
+---
+
+## Scheduled Services
+
+Both scheduled services use **Cronos** to calculate the exact next occurrence of their cron expression, then sleep with `Task.Delay` until that moment. No polling loop — the service wakes up precisely when needed and immediately recalculates the next time after each run.
+
+| Service | Cron | Behaviour |
+|---|---|---|
+| `WeeklyDigestService` | `0 10 * * 0` | Every Sunday 10:00 **local time** — queries last 7 days of spam, sends HTML email |
+| `MonthlyCleanupService` | `0 3 1 * *` | 1st of every month 03:00 **local time** — deletes records older than 30 days |
+
+The digest email is only sent if there is at least one spam record in the past 7 days.
+
+---
+
+## SQLite Schema
+
+```sql
+CREATE TABLE SpamEmails (
+    Id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    ReceivedAt TEXT    NOT NULL,   -- ISO-8601 UTC
+    FromEmail  TEXT,
+    FromName   TEXT,
+    ToEmail    TEXT,
+    Subject    TEXT,               -- full subject stored; truncated to 100 chars in digest display only
+    SpamScore  REAL    NOT NULL,
+    BodyGzip   BLOB    NOT NULL    -- gzip-compressed raw message string (UTF-8)
+);
+```
+
+Index on `ReceivedAt` for efficient range queries. Bodies are stored compressed and not indexed — retrieval-only, not searchable.
 
 ---
 
