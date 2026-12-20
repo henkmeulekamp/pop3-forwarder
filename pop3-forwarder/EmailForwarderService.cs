@@ -7,18 +7,23 @@ using Microsoft.Extensions.Hosting;
 using System.Text;
 using System.Text.Json;
 
+namespace pop3_forwarder;
+
 public class EmailForwarderService : BackgroundService
 {
     private readonly ILogger<EmailForwarderService> _logger;
     private readonly IConfiguration _configuration;
+    private readonly SpamRepository _spamRepo;
     private readonly HttpClient _httpClient;
 
     public EmailForwarderService(
         ILogger<EmailForwarderService> logger,
-        IConfiguration configuration)
+        IConfiguration configuration,
+        SpamRepository spamRepo)
     {
         _logger = logger;
         _configuration = configuration;
+        _spamRepo = spamRepo;
         _httpClient = new HttpClient();
         _httpClient.Timeout = TimeSpan.FromSeconds(15);
     }
@@ -88,10 +93,16 @@ public class EmailForwarderService : BackgroundService
                     _logger.LogInformation($"- Message {i + 1}: {emailLog}");
 
                     var spamScore = await CheckSpamScoreAsync(message);
-                    if (spamScore >= spamScoreThreshold && deleteSpam)
+                    if (spamScore >= spamScoreThreshold)
                     {
-                        _logger.LogWarning($"Message has high spam score ({spamScore}), skipping forward and deleting message: {emailLog}");
-                        await client.DeleteMessageAsync(i);
+                        _logger.LogWarning("Message has high spam score ({SpamScore}), storing in spam database: {EmailLog}", spamScore, emailLog);
+                        await StoreSpamAsync(message, spamScore);
+
+                        if (deleteSpam)
+                        {
+                            _logger.LogInformation("Deleting spam message from POP3: {EmailLog}", emailLog);
+                            await client.DeleteMessageAsync(i);
+                        }
                         continue;
                     }
 
@@ -180,6 +191,29 @@ public class EmailForwarderService : BackgroundService
                 _logger.LogError(ex, $"-- SMTP Error ({ex.Message}) message could not be sent");
                 throw;
             }
+        }
+    }
+
+    private async Task StoreSpamAsync(MimeMessage message, decimal spamScore)
+    {
+        try
+        {
+            string? fromEmail = null;
+            string? fromName = null;
+            try
+            {
+                var addr = MailboxAddress.Parse(message.From.ToString());
+                fromEmail = addr.Address;
+                fromName = addr.Name;
+            }
+            catch { /* unparseable From — store nulls */ }
+
+            var toEmail = message.To.FirstOrDefault()?.ToString();
+            await _spamRepo.SaveAsync(fromEmail, fromName, toEmail, message.Subject, spamScore, message.ToString());
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to store spam message in database");
         }
     }
 

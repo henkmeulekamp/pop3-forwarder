@@ -19,4 +19,7 @@ services:
       - SmtpSettings__CheckCertificateRevocation=false
       - SmtpSettings__Username=mygmail@gmail.com
       - SmtpSettings__Password=gmail-app-password-or-password
-      - SmtpSettings__ForwardTo=my-forward-to-email@gmail.com 
+      - SmtpSettings__ForwardTo=my-forward-to-email@gmail.com
+      - DataSettings__Path=/data
+    volumes:
+      - ./data:/data 
