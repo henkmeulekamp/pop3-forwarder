@@ -11,8 +11,8 @@ RUN dotnet publish -o out
 # Create a non-root user in the SDK image (which has a shell).
 # UID/GID 10001 is used so the host data folder can be pre-chowned
 # to match (Synology: chown 10001 /volume1/docker/pop3/data).
-RUN addgroup --gid 10001 appgroup \
-    && adduser --uid 10001 --system --no-create-home --ingroup appgroup appuser \
+RUN groupadd --gid 10001 appgroup \
+    && useradd --uid 10001 --system --no-create-home --gid appgroup appuser \
     && mkdir /datadir
 
 # Build runtime image
